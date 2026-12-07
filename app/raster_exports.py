@@ -185,7 +185,7 @@ def province_raster(storage, bucket, source, layer, cache, boundary=None):
     return canvas, bounds
 
 
-def render_region(storage, bucket, sources, layer, title, target, cache, boundary=None, boundary_ha=None, hillshade_sources=None):
+def render_region(storage, bucket, sources, layer, title, target, cache, boundary=None, boundary_ha=None, hillshade_sources=None, show_boundary=False):
     from .memory_utils import release_memory
     from .jpeg_layout import compose
 
@@ -196,6 +196,9 @@ def render_region(storage, bucket, sources, layer, title, target, cache, boundar
         except NoSourceIntersection:continue
     if not rasters:raise ValueError('No classified slope data is available in the selected area.')
     bounds = (min(b[0] for _, b in rasters), min(b[1] for _, b in rasters), max(b[2] for _, b in rasters), max(b[3] for _, b in rasters))
+    custom_boundary=boundary.to_crs(3857).geometry.iloc[0] if show_boundary else None
+    if custom_boundary is not None:
+        bounds=custom_boundary.bounds
     shape, transform = grid(bounds)
     canvas = np.zeros(shape, dtype='uint8')
     for pixels, source_bounds in rasters:
@@ -211,4 +214,7 @@ def render_region(storage, bucket, sources, layer, title, target, cache, boundar
     del rasters,projected,visible,pixels
     release_memory()
     report(80,'Drawing map layout and background')
-    return compose(canvas,bounds,layer,title,target,hillshade_sources=hillshade_sources,boundary_ha=boundary_ha if boundary_ha is not None else float(boundary.to_crs(6933).geometry.area.sum()/10000) if boundary is not None else None)
+    if boundary_ha is None and boundary is not None:
+        boundary_ha=float(boundary.to_crs(6933).geometry.area.sum()/10000)
+    return compose(canvas,bounds,layer,title,target,hillshade_sources=hillshade_sources,
+                   boundary_ha=boundary_ha,custom_boundary=custom_boundary)

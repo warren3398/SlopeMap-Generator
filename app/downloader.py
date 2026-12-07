@@ -301,10 +301,10 @@ def prepare_file(params):
         # Discard the full coastline before source rendering; JPEG needs only pixel-scale detail.
         bounds=boundary.total_bounds
         tolerance=max(bounds[2]-bounds[0],bounds[3]-bounds[1])/2560/4
-        boundary.geometry=boundary.geometry.simplify(tolerance,preserve_topology=False)
+        boundary.geometry=boundary.geometry.simplify(tolerance,preserve_topology=bool(custom))
         release_memory()
         staging=folder/'layout.part.jpg'
-        try:metadata=render_region(storage,r2gis.BUCKET,sources,'slope',('Custom boundary: '+title) if custom else location_title(level,fid),staging,folder/'rasters' if custom else ROOT/'rasters',boundary=boundary,boundary_ha=boundary_ha,hillshade_sources=hillshade_sources)
+        try:metadata=render_region(storage,r2gis.BUCKET,sources,'slope',('Custom boundary: '+title) if custom else location_title(level,fid),staging,folder/'rasters' if custom else ROOT/'rasters',boundary=boundary,boundary_ha=boundary_ha,hillshade_sources=hillshade_sources,show_boundary=bool(custom))
         except Exception:staging.unlink(missing_ok=True);raise
         report(95,'Saving map layout')
         staging.replace(target)

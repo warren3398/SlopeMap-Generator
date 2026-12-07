@@ -5,17 +5,20 @@ import importlib.util
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 from pyproj import Transformer
+from rasterio.features import rasterize
+from rasterio.transform import from_bounds
 from .layout_units import SCALE,PAGE_SIZE,px,LayoutDraw
 from .hillshade import background as hillshade_background
 from .coast import paint_ocean,draw_shoreline,OCEAN,SHORELINE,CREDIT as COAST_CREDIT
 
 from .export_styles import STYLES,RANGES
 
-LAYOUT_VERSION='4k-r2-ocean-v10-north'
+LAYOUT_VERSION='4k-r2-ocean-v11-boundary'
 GREEN='#005b3c'
 INK='#202d27'
 LINE='#b6c0b9'
 PALE='#e8eee9'
+NO_SLOPE_DATA=(223,218,234)
 
 
 def draw_north_arrow(draw):
@@ -110,7 +113,7 @@ def map_view(bounds,shape):
     return view,size,offset
 
 
-def compose(canvas,bounds,layer,title,target,boundary_ha=None,hillshade_sources=None):
+def compose(canvas,bounds,layer,title,target,boundary_ha=None,hillshade_sources=None,custom_boundary=None):
     styles=STYLES[layer]
     areas=class_areas(canvas,bounds,len(styles))
     total=float(areas.sum())
@@ -125,13 +128,30 @@ def compose(canvas,bounds,layer,title,target,boundary_ha=None,hillshade_sources=
     view_bounds,size,offset=map_view(bounds,canvas.shape)
     background,imagery_credit=hillshade_background(view_bounds,MAP_SIZE,sources=hillshade_sources)
     opacity=179 if background is not None else 255
-    palette=np.array([(255,255,255,0)]+[tuple(rgb)+(opacity,) for _,_,rgb in styles],dtype='uint8')
+    palette=[(255,255,255,0)]+[tuple(rgb)+(opacity,) for _,_,rgb in styles]
+    if custom_boundary is not None:
+        transform=from_bounds(*bounds,canvas.shape[1],canvas.shape[0])
+        footprint=rasterize([custom_boundary],out_shape=canvas.shape,transform=transform)
+        canvas=canvas.copy()
+        canvas[(footprint!=0)&(canvas==0)]=len(palette)
+        del footprint
+        palette.append(NO_SLOPE_DATA+(255,))
+    palette=np.array(palette,dtype='uint8')
     overlay=Image.fromarray(palette[canvas]).resize(size,Image.Resampling.NEAREST)
     if background is None:background=Image.new('RGB',MAP_SIZE,'white')
     shoreline=paint_ocean(background,view_bounds)
     image=background.convert('RGBA')
     image.alpha_composite(overlay,dest=offset)
     draw_shoreline(image,view_bounds,shoreline,width=px(2))
+    if custom_boundary is not None:
+        west,south,east,north=view_bounds
+        polygons=(custom_boundary,) if custom_boundary.geom_type=='Polygon' else custom_boundary.geoms
+        boundary_draw=ImageDraw.Draw(image)
+        for polygon in polygons:
+            for ring in (polygon.exterior,*polygon.interiors):
+                points=[((x-west)*image.width/(east-west),(north-y)*image.height/(north-south))
+                        for x,y,*_ in ring.coords]
+                boundary_draw.line(points,fill=INK,width=px(3))
     del background,overlay
     page.paste(image,(px(73),px(63)),image)
     imagery_credit=imagery_credit+' | '+COAST_CREDIT
@@ -175,6 +195,11 @@ def compose(canvas,bounds,layer,title,target,boundary_ha=None,hillshade_sources=
     draw.text((2188,y+34),'Ocean',font=_font(23),fill=INK,anchor='lm')
     draw.line((2120,y+90,2168,y+90),fill=SHORELINE,width=3)
     draw.text((2188,y+90),'Shoreline',font=_font(23),fill=INK,anchor='lm')
+    if custom_boundary is not None:
+        draw.rectangle((2490,y+16,2538,y+49),fill=NO_SLOPE_DATA,outline=INK,width=2)
+        draw.text((2558,y+33),'No slope data',font=_font(23),fill=INK,anchor='lm')
+        draw.line((2490,y+90,2538,y+90),fill=INK,width=3)
+        draw.text((2558,y+90),'Uploaded boundary',font=_font(23),fill=INK,anchor='lm')
     y+=112
     summary_y=y+24
     band(summary_y,72,layer.upper()+' CLASS SUMMARY')
