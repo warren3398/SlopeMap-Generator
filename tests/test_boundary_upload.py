@@ -37,6 +37,44 @@ def test_nonpolygon_or_empty_is_rejected(boundary,geometry):
     with pytest.raises(ValueError):upload.save(raw,'wrong.geojson')
 
 
+@pytest.mark.parametrize('extension',['KML','KMZ'])
+def test_google_earth_upload_reads_all_polygon_folders(boundary,extension):
+    ring='120,16,0 120.1,16,0 120.1,16.1,0 120,16.1,0 120,16,0'
+    hole='120.03,16.03 120.05,16.03 120.05,16.05 120.03,16.05 120.03,16.03'
+    second_ring='121,16 121.1,16 121.1,16.1 121,16.1 121,16'
+    raw=f"""<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+      <Folder><name>First</name><Placemark><Polygon>
+        <outerBoundaryIs><LinearRing><coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs>
+        <innerBoundaryIs><LinearRing><coordinates>{hole}</coordinates></LinearRing></innerBoundaryIs>
+      </Polygon></Placemark></Folder>
+      <Folder><name>Second</name><Placemark><Polygon>
+        <outerBoundaryIs><LinearRing><coordinates>{second_ring}</coordinates></LinearRing></outerBoundaryIs>
+      </Polygon></Placemark></Folder>
+    </Document></kml>""".encode()
+    if extension=='KMZ':
+        stream=io.BytesIO()
+        with zipfile.ZipFile(stream,'w') as archive:
+            archive.writestr('doc.kml',raw)
+            archive.writestr('assets/icon.png',b'ignored')
+        raw=stream.getvalue()
+    meta=upload.save(raw,'Google Earth.'+extension)
+    result,_=upload.load(meta['boundary_id'])
+    expected=boundary.geometry.iloc[0].union(box(121,16,121.1,16.1))
+    assert result.crs.to_epsg()==4326
+    assert result.geometry.iloc[0].equals(expected)
+
+
+def test_kmz_missing_document_or_exceeding_expanded_limit(monkeypatch):
+    stream=io.BytesIO()
+    with zipfile.ZipFile(stream,'w') as archive:
+        archive.writestr('icon.png',b'asset')
+    with pytest.raises(ValueError,match='must contain'):
+        upload.parse(stream.getvalue(),'no-document.kmz')
+    monkeypatch.setattr(upload,'MAX_EXPANDED',4)
+    with pytest.raises(ValueError,match='archive limits'):
+        upload.parse(stream.getvalue(),'oversized.kmz')
+
+
 def test_limits_bad_zip_and_expired_handle(boundary,monkeypatch):
     with pytest.raises(ValueError,match='20 MB'):upload.save(b'x'*(upload.MAX_BYTES+1),'large.geojson')
     with pytest.raises(ValueError):upload.load('../../etc/passwd')

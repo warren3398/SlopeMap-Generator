@@ -11,6 +11,7 @@ from pathlib import Path,PurePosixPath
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pyogrio
 import shapely
 
@@ -31,12 +32,47 @@ def clean_expired():
             except FileNotFoundError:pass
 
 
+def unpack_kmz(path, target):
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries=archive.infolist()
+            if len(entries)>50 or sum(entry.file_size for entry in entries)>MAX_EXPANDED:
+                raise ValueError('KMZ exceeds the archive limits (50 entries and 80 MB expanded).')
+            documents=[entry for entry in entries if not entry.is_dir() and entry.filename.lower().endswith('.kml')]
+            main=[entry for entry in documents if entry.filename.lower()=='doc.kml']
+            candidates=main or documents
+            if len(candidates)!=1:
+                raise ValueError('KMZ must contain a single KML file or a top-level doc.kml.')
+            # Only copy the selected document to a fixed filename. Ignore linked assets.
+            with archive.open(candidates[0]) as src,target.open('wb') as dst:
+                shutil.copyfileobj(src,dst,length=1024*1024)
+    except (zipfile.BadZipFile,RuntimeError,NotImplementedError) as exc:
+        raise ValueError('Could not read this KMZ archive.') from exc
+
+
+def read_kml(path):
+    frames=[]
+    remaining=MAX_FEATURES
+    for index,_ in enumerate(pyogrio.list_layers(path)):
+        if pyogrio.read_info(path,layer=index)['driver'] not in ('KML','LIBKML'):
+            raise ValueError('File contents do not match the uploaded boundary format.')
+        frame=pyogrio.read_dataframe(path,layer=index,columns=[],force_2d=True,max_features=remaining+1)
+        remaining-=len(frame)
+        if remaining<0:
+            raise ValueError('Boundary contains too many features (maximum 5,000).')
+        if not frame.empty:
+            frames.append(frame)
+    if not frames:
+        raise ValueError('KML or KMZ must contain non-empty polygons.')
+    return gpd.GeoDataFrame(pd.concat(frames,ignore_index=True),geometry='geometry',crs=4326)
+
+
 def parse(raw,filename,crs_override=None):
     if not raw:raise ValueError('Choose a boundary file.')
     if len(raw)>MAX_BYTES:raise ValueError('Boundary upload must be 20 MB or smaller.')
     ext=Path(filename).suffix.lower()
     drivers={'.geojson':'GeoJSON','.json':'GeoJSON','.gpkg':'GPKG','.zip':'ESRI Shapefile'}
-    if ext not in drivers:raise ValueError('Use GeoJSON, GeoPackage (.gpkg), or a Shapefile ZIP.')
+    if ext not in (*drivers,'.kml','.kmz'):raise ValueError('Use GeoJSON, GeoPackage (.gpkg), Shapefile ZIP, KML, or KMZ.')
     with tempfile.TemporaryDirectory() as folder:
         path=Path(folder)/('boundary'+ext)
         path.write_bytes(raw)
@@ -62,13 +98,19 @@ def parse(raw,filename,crs_override=None):
                     if not {'shp','shx','dbf'}<=found:raise ValueError('Shapefile ZIP needs .shp, .shx, and .dbf files.')
                     path=Path(folder)/'boundary.shp'
             except (zipfile.BadZipFile,RuntimeError):raise ValueError('Could not read this Shapefile ZIP.')
+        if ext=='.kmz':
+            unpack_kmz(path,Path(folder)/'boundary.kml')
+            path=Path(folder)/'boundary.kml'
         try:
-            layers=pyogrio.list_layers(path)
-            if len(layers)!=1:raise ValueError('Upload a file with exactly one polygon layer.')
-            info=pyogrio.read_info(path)
-            if info['driver']!=drivers[ext]:raise ValueError('File contents do not match the uploaded boundary format.')
-            if info['features']>MAX_FEATURES:raise ValueError('Boundary contains too many features (maximum 5,000).')
-            frame=pyogrio.read_dataframe(path,columns=[],max_features=MAX_FEATURES+1)
+            if ext in ('.kml','.kmz'):
+                frame=read_kml(path)
+            else:
+                layers=pyogrio.list_layers(path)
+                if len(layers)!=1:raise ValueError('Upload a file with exactly one polygon layer.')
+                info=pyogrio.read_info(path)
+                if info['driver']!=drivers[ext]:raise ValueError('File contents do not match the uploaded boundary format.')
+                if info['features']>MAX_FEATURES:raise ValueError('Boundary contains too many features (maximum 5,000).')
+                frame=pyogrio.read_dataframe(path,columns=[],max_features=MAX_FEATURES+1)
         except ValueError:raise
         except Exception:raise ValueError('Could not read the boundary. Check the file and its coordinate reference system.')
     if len(frame)>MAX_FEATURES:raise ValueError('Boundary contains too many features (maximum 5,000).')
